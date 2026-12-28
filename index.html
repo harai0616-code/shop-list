@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>お気に入りショップ帳</title>
+<meta name="apple-mobile-web-app-title" content="ショップ帳">
+<style>
+:root{color-scheme:light;--bg:#f7f5f2;--card:#fff;--ink:#222;--sub:#706b66;--line:#ddd8d2;--ac:#7a3e55;--on:#fff;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#171615;--card:#22201f;--ink:#eee;--sub:#a8a29c;--line:#3a3634;--ac:#e2a3bb;--on:#171615}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#171615;--card:#22201f;--ink:#eee;--sub:#a8a29c;--line:#3a3634;--ac:#e2a3bb;--on:#171615}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:16px}h1{font-size:20px;margin:4px 0 12px}
+input,textarea,button{font:inherit;font-size:16px;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+input,textarea{width:100%}button{cursor:pointer}.main{background:var(--ac);color:var(--on);border-color:var(--ac)}
+#chips,.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+#list{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(155px,1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px;overflow-wrap:anywhere}
+.card img{width:100%;height:150px;object-fit:cover;border-radius:8px}
+.card small{color:var(--sub)}.card p{margin:4px 0;color:var(--sub)}.card a{color:var(--ac)}.card button{padding:2px 10px;font-size:13px}
+form{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;display:grid;gap:8px;margin-bottom:14px}
+</style></head><body><main>
+<h1>お気に入りショップ帳</h1>
+<input id="q" type="search" placeholder="名前・メモで検索">
+<div id="chips"></div>
+<div class="row"><button class="main" id="add" disabled>＋ 追加</button></div>
+<form id="f" hidden>
+<input id="name" placeholder="お店・商品の名前">
+<input id="cat" list="cats" placeholder="カテゴリー（新しい名前も入力可）"><datalist id="cats"></datalist>
+<input id="url" placeholder="URL（なくてもOK）">
+<textarea id="memo" rows="2" placeholder="メモ"></textarea>
+<div class="row"><button class="main" id="save">保存</button><button type="button" id="cancel">閉じる</button></div>
+</form>
+<p id="msg">読み込み中…</p>
+<div id="list"></div>
+<div class="row"><button id="exp">バックアップを保存</button><label>バックアップから復元<input id="imp" type="file" accept=".json,application/json"></label></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let db,items=[],cur="すべて",editing=null;
+const el=(tag,text,parent)=>{const e=document.createElement(tag);if(text)e.textContent=text;parent&&parent.append(e);return e};
+function render(){
+  const cats=[...new Set(["香水","チョコレート",...items.map(i=>i.cat)])];
+  if(cur!=="すべて"&&!cats.includes(cur))cur="すべて";
+  $("chips").replaceChildren();$("cats").replaceChildren();
+  for(const c of ["すべて",...cats]){
+    const b=el("button",c,$("chips"));b.type="button";if(c===cur)b.className="main";
+    b.onclick=()=>{cur=c;render()};
+    if(c!=="すべて")el("option","",$("cats")).value=c;
+  }
+  const q=$("q").value.trim().toLowerCase();
+  const shown=items.filter(i=>(cur==="すべて"||i.cat===cur)&&(i.name+" "+i.memo).toLowerCase().includes(q)).sort((a,b)=>b.at-a.at);
+  $("list").replaceChildren();
+  for(const i of shown){
+    const d=el("div","",$("list"));d.className="card";
+    if(i.img){const a=el("a","",d);a.onclick=()=>a.firstChild.style.objectFit="contain";el("img","",a).src=i.img}
+    el("b",i.name,d);el("br","",d);el("small",i.cat,d);
+    if(i.memo)el("p",i.memo,d);
+    if(i.url.startsWith("https://")){const p=el("p","",d),a=el("a","サイトを開く ↗",p);a.href=i.url;a.target="_blank";a.rel="noopener"}
+    const r=el("div","",d);r.className="row";
+    el("button","編集",r).onclick=()=>openForm(i);
+    const del=el("button","削除",r);
+    del.onclick=async()=>{
+      if(del.textContent==="削除"){del.textContent="本当に削除？";return}
+      try{await tx("readwrite",o=>o.delete(i.id));await load()}catch(e){$("msg").textContent="削除できませんでした"}
+    };
+  }
+  $("msg").textContent=shown.length?"":"まだ何もありません。「＋ 追加」から登録できます。";
+}
+function openForm(i){
+  editing=i||null;$("f").reset();$("f").hidden=false;
+  $("name").value=i?i.name:"";$("cat").value=i?i.cat:(cur==="すべて"?"":cur);
+  $("url").value=i?i.url:"";$("memo").value=i?i.memo:"";
+$("f").scrollIntoView();
+}
+async function preview(url){
+  try{
+    const r=await fetch("https://api.microlink.io/?url="+encodeURIComponent(url),{signal:AbortSignal.timeout(20000)});
+    if(!r.ok)return null;
+    const d=(await r.json()).data,u=d.image?.url||d.logo?.url||"";
+    return {img:u.startsWith("https://")?u:"",title:d.title||""};
+  }catch(e){return null}
+}
+$("f").onsubmit=async e=>{
+  e.preventDefault();
+  let url=$("url").value.trim().replace(/^http:\/\//,"https://");
+  if(url&&!url.startsWith("https://"))url="https://"+url;
+  const name=$("name").value.trim(),old=editing;
+  if(!name&&!url&&!old){$("msg").textContent="名前かURLを入れてください";return}
+  $("save").disabled=true;$("msg").textContent="保存中…";
+  try{
+    const same=old&&old.url===url;
+    let img=same?old.img||"":"",title="",failed=false;
+    if(url&&!img){const p=await preview(url);if(p){img=p.img;title=p.title}failed=!img}
+    const id=old?old.id:Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+    await tx("readwrite",o=>o.put({id,name:name||title||url||"未整理",cat:$("cat").value.trim()||"未分類",url,memo:$("memo").value.trim(),img,at:old?old.at:Date.now()}));
+    $("f").hidden=true;await load();
+    if(failed)$("msg").textContent="保存しました（画像は取得できませんでした。編集して保存すると再試行します）";
+  }catch(err){$("msg").textContent="保存できませんでした。もう一度試してください。"}
+  $("save").disabled=false;
+};
+$("add").onclick=()=>openForm();
+$("cancel").onclick=()=>$("f").hidden=true;
+$("q").oninput=render;
+const tx=(mode,fn)=>new Promise((ok,ng)=>{
+  const t=db.transaction("items",mode),r=fn(t.objectStore("items"));
+  t.oncomplete=()=>ok(r&&r.result);t.onerror=t.onabort=()=>ng(t.error);
+});
+async function load(){items=await tx("readonly",o=>o.getAll());render()}
+$("exp").onclick=()=>{
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(items)],{type:"application/json"}));
+  a.download="shop-backup.json";a.click();
+};
+$("imp").onchange=async()=>{
+  try{
+    const list=JSON.parse(await $("imp").files[0].text());
+    const str=v=>typeof v==="string"?v:"";
+    await tx("readwrite",o=>{for(const i of list)o.put({id:String(i.id),name:str(i.name),cat:str(i.cat)||"未分類",url:str(i.url),memo:str(i.memo),img:/^(data:image\/|https:\/\/)/.test(str(i.img))?i.img:"",at:Number(i.at)||0})});
+    await load();$("msg").textContent="復元しました";
+  }catch(e){$("msg").textContent="読み込めないファイルです"}
+  $("imp").value="";
+};
+const open=indexedDB.open("shop-list",1);
+open.onupgradeneeded=()=>open.result.createObjectStore("items",{keyPath:"id"});
+open.onsuccess=()=>{db=open.result;$("add").disabled=false;load();navigator.storage?.persist?.()};
+open.onerror=()=>$("msg").textContent="このブラウザでは保存できません";
+</script></body></html>
